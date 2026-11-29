@@ -395,7 +395,7 @@ function Invoke-Link {
 }
 
 Write-Host '========================================' -ForegroundColor Cyan
-Write-Host ' NetConditioner 构建（C23 分层单文件版）' -ForegroundColor Cyan
+Write-Host ' NetConditioner 构建' -ForegroundColor Cyan
 Write-Host '========================================' -ForegroundColor Cyan
 
 if (-not (Test-Path -LiteralPath $versionFile)) { throw "未找到版本文件：$versionFile" }
