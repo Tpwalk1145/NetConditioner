@@ -9,3 +9,6 @@ dist/
 
 # 调试符号
 *.pdb
+
+# 本地工具/Agent 产物
+.agents/
