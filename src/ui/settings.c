@@ -6,8 +6,6 @@
 #include <string.h>
 
 #include "core/hotkey.h"
-#include "core/neturl.h"
-#include "core/str.h"
 #include "core/version.h"
 #include "core/win.h"
 #include "ui/ids.h"
@@ -28,8 +26,6 @@ struct SettingsDialog {
     HWND hint_label;
     NcNumberInput max_run;
     NcNumberInput max_queue;
-    HWND auto_update;
-    HWND feed_edit;
     NcWidgets widgets;
     NcFonts fonts;
     bool has_outcome;
@@ -61,11 +57,7 @@ static void set_candidate(SettingsDialog *dialog, uint32_t modifiers, int32_t ke
 }
 
 static void confirm_settings(SettingsDialog *dialog) {
-    char *raw_feed;
-    char *feed;
     NcSettingsOutcome outcome;
-    NcErr error;
-    bool auto_update;
     if (!dialog) {
         return;
     }
@@ -73,35 +65,21 @@ static void confirm_settings(SettingsDialog *dialog) {
         nc_ui_host_message(&dialog->host, "请先设置一个有效的快捷键。", "设置", MB_OK | MB_ICONWARNING);
         return;
     }
-    raw_feed = nc_get_text(dialog->feed_edit);
-    feed = raw_feed ? nc_trim(raw_feed) : NULL;
-    if (feed && feed[0] && !nc_url_validate_feed(feed, &error)) {
-        nc_ui_host_message(&dialog->host, error.msg, "设置", MB_OK | MB_ICONWARNING);
-        free(raw_feed);
-        return;
-    }
     if (!nc_number_valid(&dialog->max_run)) {
         nc_ui_host_message(&dialog->host, "请输入有效的非负整数。", "设置无效", MB_OK | MB_ICONWARNING);
         nc_set_focus(dialog->max_run.edit);
-        free(raw_feed);
         return;
     }
     if (!nc_number_valid(&dialog->max_queue)) {
         nc_ui_host_message(&dialog->host, "请输入有效的非负整数。", "设置无效", MB_OK | MB_ICONWARNING);
         nc_set_focus(dialog->max_queue.edit);
-        free(raw_feed);
         return;
     }
-    auto_update = SendMessageW(dialog->auto_update, BM_GETCHECK, 0, 0) == BST_CHECKED;
     memset(&outcome, 0, sizeof(outcome));
     outcome.modifiers = dialog->candidate.modifiers;
     outcome.key = dialog->candidate.key;
     outcome.max_run_minutes = nc_number_value(&dialog->max_run);
     outcome.max_queue_delay_ms = nc_number_value(&dialog->max_queue);
-    outcome.auto_update = auto_update;
-    outcome.update_feed_url = nc_strdup(feed ? feed : "");
-    free(raw_feed);
-    free(dialog->outcome.update_feed_url);
     dialog->outcome = outcome;
     dialog->has_outcome = true;
     nc_destroy(dialog->hwnd);
@@ -226,7 +204,7 @@ bool nc_settings_dialog_run(const NcUiHost *host, const NcConfig *config, NcSett
         return false;
     }
     preferred = host->scale > 0 ? host->scale : 1.0;
-    scale = nc_fit_dialog_scale(host->owner, 500, 520, preferred);
+    scale = nc_fit_dialog_scale(host->owner, 500, 400, preferred);
     dialog = (SettingsDialog *)calloc(1, sizeof(SettingsDialog));
     if (!dialog) {
         return false;
@@ -240,7 +218,7 @@ bool nc_settings_dialog_run(const NcUiHost *host, const NcConfig *config, NcSett
     if (!dialog->hwnd) {
         goto cleanup;
     }
-    nc_set_window_client_size(dialog->hwnd, scale_of(500, scale), scale_of(520, scale));
+    nc_set_window_client_size(dialog->hwnd, scale_of(500, scale), scale_of(400, scale));
     nc_center_on_owner(dialog->hwnd, host->owner);
     parent = dialog->hwnd;
 #define S(v) scale_of((v), scale)
@@ -294,32 +272,6 @@ bool nc_settings_dialog_run(const NcUiHost *host, const NcConfig *config, NcSett
                           "额外排队上限；越小越不易卡顿，越大越不易丢包。修改后需重启弱网。", S(20),
                           S(258), S(460), S(20), NC_FONT_SMALL, NC_COLOR_TEXT_MUTED,
                           NC_COLOR_SURFACE, NC_ALIGN_LEFT, false, false);
-    nc_widget_create_text(&dialog->widgets, parent, NC_ID_SETTINGS_UPDATE_TITLE, "软件更新",
-                          S(20), S(290), S(200), S(20), NC_FONT_BODY_BOLD, NC_COLOR_TEXT_DARK,
-                          NC_COLOR_SURFACE, NC_ALIGN_LEFT, false, false);
-    {
-        wchar_t *wide = nc_wide_dup("自动静默更新（后台下载并重启，不提示）");
-        dialog->auto_update = nc_create_child(parent, L"BUTTON", wide,
-                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                              0, S(20), S(314), S(460), S(22),
-                                              NC_ID_SETTINGS_AUTOUPDATE);
-        free(wide);
-    }
-    nc_set_font(dialog->auto_update, nc_fonts_get(&dialog->fonts, NC_FONT_BODY));
-    SendMessageW(dialog->auto_update, BM_SETCHECK,
-                 config->settings.auto_update ? BST_CHECKED : BST_UNCHECKED, 0);
-    nc_widget_create_text(&dialog->widgets, parent, NC_ID_SETTINGS_FEED_LABEL,
-                          "更新地址（latest.json）", S(20), S(346), S(200), S(20), NC_FONT_BODY,
-                          NC_COLOR_TEXT_DARK, NC_COLOR_SURFACE, NC_ALIGN_LEFT, false, false);
-    dialog->feed_edit = nc_widget_create_edit(parent, NC_ID_SETTINGS_FEED_EDIT,
-                                              config->settings.update_feed_url, S(20), S(368),
-                                              S(460), S(27), false, NC_ALIGN_LEFT,
-                                              "https://…/latest.json");
-    nc_set_font(dialog->feed_edit, nc_fonts_get(&dialog->fonts, NC_FONT_BODY));
-    nc_widget_create_text(&dialog->widgets, parent, NC_ID_SETTINGS_FEED_HINT,
-                          "留空 = 关闭云更新；仅支持 https（本机回环地址可用 http 调试）。", S(20),
-                          S(398), S(460), S(20), NC_FONT_SMALL, NC_COLOR_TEXT_MUTED,
-                          NC_COLOR_SURFACE, NC_ALIGN_LEFT, false, false);
     {
         char version_text[64];
         Str label;
@@ -327,16 +279,16 @@ bool nc_settings_dialog_run(const NcUiHost *host, const NcConfig *config, NcSett
         str_init(&label);
         str_addf(&label, "当前版本：%s", version_text);
         nc_widget_create_text(&dialog->widgets, parent, NC_ID_SETTINGS_VERSION,
-                              str_cstr(&label), S(20), S(424), S(300), S(20), NC_FONT_SMALL,
+                              str_cstr(&label), S(20), S(296), S(300), S(20), NC_FONT_SMALL,
                               NC_COLOR_TEXT_MUTED, NC_COLOR_SURFACE, NC_ALIGN_LEFT, false,
                               false);
         str_free(&label);
     }
     nc_widget_create_button(&dialog->widgets, parent, NC_ID_SETTINGS_CANCEL, "取消", S(260),
-                            S(462), S(100), S(30), NC_COLOR_CARD, NC_COLOR_TEXT_BUTTON,
+                            S(340), S(100), S(30), NC_COLOR_CARD, NC_COLOR_TEXT_BUTTON,
                             NC_FONT_BODY, NC_COLOR_GRAY, true, NC_COLOR_BORDER, false);
     nc_widget_create_button(&dialog->widgets, parent, NC_ID_SETTINGS_OK, "保存", S(370),
-                            S(462), S(110), S(30), NC_COLOR_ACCENT, 0x00FFFFFF,
+                            S(340), S(110), S(30), NC_COLOR_ACCENT, 0x00FFFFFF,
                             NC_FONT_BODY_BOLD, NC_COLOR_GRAY, false, 0, false);
 #undef S
     nc_widget_apply_fonts(&dialog->widgets, &dialog->fonts);
@@ -349,7 +301,6 @@ bool nc_settings_dialog_run(const NcUiHost *host, const NcConfig *config, NcSett
 cleanup:
     nc_widgets_free(&dialog->widgets);
     nc_fonts_destroy(&dialog->fonts);
-    free(dialog->outcome.update_feed_url);
     free(dialog);
     return ok;
 }

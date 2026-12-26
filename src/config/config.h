@@ -44,11 +44,6 @@ typedef struct {
     int32_t max_run_minutes;
     int32_t max_queue_delay_ms;
     NcStringList process_names;
-    char *update_feed_url;
-    bool auto_update;
-    int64_t last_update_check_unix;
-    int64_t last_update_attempt_unix;
-    char *last_attempted_version;
 } NcSettings;
 
 typedef struct {
@@ -71,7 +66,7 @@ bool nc_config_copy_profile(const NcProfile *source, NcProfile *target);
 bool nc_config_from_json(const JsonValue *root, NcConfig *out);
 JsonValue *nc_config_to_json(const NcConfig *config);
 
-void nc_config_sanitize(NcConfig *config, int64_t now_unix, size_t *removed_profiles);
+void nc_config_sanitize(NcConfig *config, size_t *removed_profiles);
 void nc_config_ensure_default_profile(NcConfig *config);
 NcProfile *nc_config_active_profile(NcConfig *config);
 NcProfile *nc_config_find_profile(NcConfig *config, const char *id);

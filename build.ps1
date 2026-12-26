@@ -1,18 +1,17 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    NetConditioner 一键构建：LLVM 工具链 + 增量编译 + 分层单元测试 + 单文件 exe 与云更新清单。
+    NetConditioner 一键构建：LLVM 工具链 + 增量编译 + 分层单元测试 + 单文件 exe。
 
 .DESCRIPTION
     默认按顺序执行：
       1. 用 clang-cl.exe 增量编译 C23 源码（含 .d 头文件依赖追踪），lld-link.exe 链接，llvm-rc.exe 编译资源；
          可用 -Toolchain MSVC 切回 cl.exe/link.exe/rc.exe；同时输出 build\compile_commands.json
-      2. 仅链接 core/config/engine/update 分层库，运行离线单元测试（无需管理员、不联网）
-      3. 把 build\NetConditioner.exe 复制为 dist\NetConditioner-<版本>-win-x64.exe，
-         并生成 dist\latest.json
+      2. 仅链接 core/config/engine 分层库，运行离线单元测试（无需管理员、不联网）
+      3. 把 build\NetConditioner.exe 复制为 dist\NetConditioner-<版本>-win-x64.exe
 
     版本始终取自 version.txt；-Version 只能原样确认该版本。
-    Debug 构建只输出到 dist\debug\，不会生成或更新 latest.json。
+    Debug 构建输出到 dist\debug\。
     app.manifest 的 assemblyIdentity.version 必须与 version.txt 同步（不足四位补 0）。
     依赖：完整的 LLVM/Clang（clang-cl.exe、lld-link.exe、llvm-rc.exe）、
     Visual Studio 2022 Build Tools（提供 Windows 头文件与库）与 Windows SDK。
@@ -24,9 +23,6 @@ param(
     [ValidateSet('LLVM', 'Clang', 'MSVC')]
     [string]$Toolchain = 'LLVM',
     [string]$Version,
-    [string]$UpdateBaseUrl = 'https://github.com/Tpwalk1145/NetConditioner/releases/latest/download',
-    [string]$PageUrl = 'https://github.com/Tpwalk1145/NetConditioner/releases',
-    [string]$Notes,
     [switch]$Clean,
     [switch]$SkipTests,
     [switch]$SkipPackage,
@@ -591,7 +587,7 @@ if (Test-Path -LiteralPath $testsDir) {
 # 生成 compile_commands.json 以便 clangd / IDE 开箱即用。
 Write-CompileCommands -Path (Join-Path $buildDir 'compile_commands.json') -Compiler $compiler -Flags $commonFlags -Files ($sourceFiles + $testSources)
 
-# 分层划分：core / config / engine / update 为核心库（可独立供单元测试链接）；ui / app / main 为桌面应用层。
+# 分层划分：core / config / engine 为核心库（可独立供单元测试链接）；ui / app / main 为桌面应用层。
 $uiPrefix = (Join-Path $srcDir 'ui') + '\'
 $appPrefix = (Join-Path $srcDir 'app') + '\'
 $mainSource = Join-Path $srcDir 'main.c'
@@ -643,12 +639,12 @@ if ($needRc) {
 
 $appLibraries = @(
     'kernel32.lib', 'user32.lib', 'gdi32.lib', 'comctl32.lib', 'shell32.lib',
-    'ole32.lib', 'advapi32.lib', 'bcrypt.lib', 'winhttp.lib', 'ws2_32.lib',
+    'ole32.lib', 'advapi32.lib', 'ws2_32.lib',
     'iphlpapi.lib', 'shlwapi.lib', 'uuid.lib'
 )
 $coreLibraries = @(
     'kernel32.lib', 'user32.lib', 'gdi32.lib', 'comctl32.lib', 'shell32.lib',
-    'ole32.lib', 'advapi32.lib', 'bcrypt.lib', 'winhttp.lib', 'ws2_32.lib',
+    'ole32.lib', 'advapi32.lib', 'ws2_32.lib',
     'iphlpapi.lib', 'shlwapi.lib', 'uuid.lib'
 )
 
@@ -656,7 +652,7 @@ $executable = Join-Path $buildDir 'NetConditioner.exe'
 Invoke-Link -Objects ($coreObjects + $appObjects) -Resource $resourceObject -Output $executable -Subsystem Windows -ExtraFlags $linkFlags -Libraries $appLibraries
 
 # ---------------------------------------------------------------------------
-# 单元测试（仅链接 core/config/engine/update 分层对象，强制核心层不依赖 ui/app）
+# 单元测试（仅链接 core/config/engine 分层对象，强制核心层不依赖 ui/app）
 # ---------------------------------------------------------------------------
 
 if (-not $SkipTests) {
@@ -696,15 +692,6 @@ if ($SkipPackage) {
 # 打包
 # ---------------------------------------------------------------------------
 
-if ($Configuration -eq 'Release') {
-    if (-not $UpdateBaseUrl) {
-        throw '未提供 -UpdateBaseUrl，无法生成 latest.json 中的下载地址。'
-    }
-    $baseUrl = $UpdateBaseUrl.TrimEnd('/')
-    if (-not $PageUrl) { $PageUrl = $baseUrl }
-    if (-not $Notes) { $Notes = "版本 $Version" }
-}
-
 Write-Host ''
 Write-Host '[3/4] 校验 x64 产物...' -ForegroundColor Cyan
 Assert-X64Executable -Path $executable
@@ -723,27 +710,6 @@ Copy-Item -LiteralPath $executable -Destination $artifactPath -Force
 
 $artifact = Get-Item -LiteralPath $artifactPath
 $hash = Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256
-$manifestPath = $null
-
-if ($Configuration -eq 'Release') {
-    $manifest = [ordered]@{
-        schemaVersion = 2
-        version       = $Version
-        publishedAt   = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        notes         = $Notes
-        pageUrl       = $PageUrl.TrimEnd('/')
-        installer     = [ordered]@{
-            url    = "$baseUrl/$artifactName"
-            sha256 = $hash.Hash
-            size   = $artifact.Length
-        }
-    }
-
-    $manifestPath = Join-Path $distDir 'latest.json'
-    $manifestJson = ($manifest | ConvertTo-Json -Depth 5) + [Environment]::NewLine
-    [System.IO.File]::WriteAllText(
-        $manifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
-}
 
 $stopwatch.Stop()
 Write-Host ''
@@ -754,9 +720,6 @@ Write-Host "  耗时   : $([math]::Round($stopwatch.Elapsed.TotalSeconds, 1)) �
 Write-Host "  单文件 : $($artifact.FullName)"
 Write-Host "  大小   : $([math]::Round($artifact.Length / 1MB, 2)) MB"
 Write-Host "  SHA256 : $($hash.Hash)"
-if ($manifestPath) {
-    Write-Host "  清单   : $manifestPath"
-    Write-Host '  分发时只需要上传这个 exe 和 latest.json。'
-} else {
-    Write-Warning '这是 Debug 产物，仅保存在 dist\debug\；不会生成或更新 latest.json，请勿作为正式版发布。'
+if ($Configuration -eq 'Debug') {
+    Write-Warning '这是 Debug 产物，仅保存在 dist\debug\，请勿作为正式版发布。'
 }

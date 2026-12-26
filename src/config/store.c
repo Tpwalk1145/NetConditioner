@@ -12,7 +12,6 @@
 
 #include "core/fs.h"
 #include "core/hash.h"
-#include "core/time.h"
 
 typedef enum {
     READ_OK = 0,
@@ -374,7 +373,7 @@ static void recover_locked(const wchar_t *path, const char *reason, NcConfig *ou
     nc_config_fresh(&fresh);
     {
         size_t removed = 0;
-        nc_config_sanitize(&fresh, nc_now_unix(), &removed);
+        nc_config_sanitize(&fresh, &removed);
     }
     wstr_init(&parent);
     wstr_init(&backup);
@@ -416,7 +415,7 @@ bool nc_store_load(NcStore *store, NcConfig *out, char *warning, size_t warning_
     if (status == READ_NOT_FOUND) {
         size_t removed = 0;
         nc_config_fresh(out);
-        nc_config_sanitize(out, nc_now_unix(), &removed);
+        nc_config_sanitize(out, &removed);
         if (!save_locked(path, out, &error)) {
             warn_set(warning, warning_cap, "保存配置失败：%s", error.msg);
         }
@@ -426,7 +425,7 @@ bool nc_store_load(NcStore *store, NcConfig *out, char *warning, size_t warning_
     if (status == READ_TOO_LARGE) {
         size_t removed = 0;
         nc_config_fresh(out);
-        nc_config_sanitize(out, nc_now_unix(), &removed);
+        nc_config_sanitize(out, &removed);
         warn_set(warning, warning_cap, "配置文件超过 1 MiB 限制，未修改原文件。");
         release_lock(lock);
         return true;
@@ -453,7 +452,7 @@ bool nc_store_load(NcStore *store, NcConfig *out, char *warning, size_t warning_
         if (!schema_supported(parsed)) {
             size_t removed = 0;
             nc_config_fresh(out);
-            nc_config_sanitize(out, nc_now_unix(), &removed);
+            nc_config_sanitize(out, &removed);
             warn_set(warning, warning_cap, "配置文件 schemaVersion 不受支持，未修改原文件。");
             json_free(parsed);
             release_lock(lock);
@@ -465,7 +464,7 @@ bool nc_store_load(NcStore *store, NcConfig *out, char *warning, size_t warning_
             JsonValue *updated;
             nc_config_init(&config);
             nc_config_from_json(parsed, &config);
-            nc_config_sanitize(&config, nc_now_unix(), &removed);
+            nc_config_sanitize(&config, &removed);
             if (removed > 0) {
                 warn_set(warning, warning_cap, "已忽略 %zu 个损坏的配置项。", removed);
             }

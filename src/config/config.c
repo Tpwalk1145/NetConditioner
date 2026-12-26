@@ -5,9 +5,7 @@
 #include <string.h>
 #include <ctype.h>
 
-#include "core/neturl.h"
 #include "core/time.h"
-#include "core/version.h"
 
 static char *dup_or_empty(const char *text) {
     return nc_strdup(text ? text : "");
@@ -25,9 +23,6 @@ void nc_config_init(NcConfig *config) {
     config->settings.max_queue_delay_ms = 2000;
     nc_string_list_init(&config->settings.process_names);
     config->settings.process_names.count = 0;
-    config->settings.update_feed_url = dup_or_empty("");
-    config->settings.auto_update = true;
-    config->settings.last_attempted_version = dup_or_empty("");
 }
 
 void nc_config_defaults(NcConfig *config) {
@@ -63,8 +58,6 @@ void nc_config_free(NcConfig *config) {
     }
     free(config->profiles);
     nc_string_list_free(&config->settings.process_names);
-    free(config->settings.update_feed_url);
-    free(config->settings.last_attempted_version);
     memset(config, 0, sizeof(*config));
 }
 
@@ -557,27 +550,6 @@ static void read_settings(const JsonValue *object, NcSettings *out) {
             }
         }
     }
-    value = json_object_get(object, "updateFeedUrl");
-    free(out->update_feed_url);
-    out->update_feed_url = dup_or_empty(value && value->type == JSON_STRING ? value->u.string : "");
-    if (!json_get_bool(object, "autoUpdate", &out->auto_update)) {
-        out->auto_update = true;
-    }
-    {
-        JsonValue *stamp = json_object_get(object, "lastUpdateCheckUnix");
-        out->last_update_check_unix = (stamp && stamp->type == JSON_NUMBER && stamp->u.number.is_int)
-                                          ? stamp->u.number.integer
-                                          : 0;
-    }
-    {
-        JsonValue *stamp = json_object_get(object, "lastUpdateAttemptUnix");
-        out->last_update_attempt_unix = (stamp && stamp->type == JSON_NUMBER && stamp->u.number.is_int)
-                                            ? stamp->u.number.integer
-                                            : 0;
-    }
-    value = json_object_get(object, "lastAttemptedVersion");
-    free(out->last_attempted_version);
-    out->last_attempted_version = dup_or_empty(value && value->type == JSON_STRING ? value->u.string : "");
 }
 
 bool nc_config_from_json(const JsonValue *root, NcConfig *out) {
@@ -702,39 +674,8 @@ JsonValue *nc_config_to_json(const NcConfig *config) {
     json_object_set(settings, "maxRunMinutes", json_integer(config->settings.max_run_minutes));
     json_object_set(settings, "maxQueueDelayMs", json_integer(config->settings.max_queue_delay_ms));
     json_object_set(settings, "processNames", process_names);
-    json_object_set(settings, "updateFeedUrl", json_string(config->settings.update_feed_url ? config->settings.update_feed_url : ""));
-    json_object_set(settings, "autoUpdate", json_bool(config->settings.auto_update));
-    json_object_set(settings, "lastUpdateCheckUnix", json_integer(config->settings.last_update_check_unix));
-    json_object_set(settings, "lastUpdateAttemptUnix", json_integer(config->settings.last_update_attempt_unix));
-    json_object_set(settings, "lastAttemptedVersion", json_string(config->settings.last_attempted_version ? config->settings.last_attempted_version : ""));
     json_object_set(root, "settings", settings);
     return root;
-}
-
-static int64_t clamp_unix(int64_t value, int64_t now) {
-    if (value < 0) {
-        return 0;
-    }
-    if (value > now + 86400) {
-        return now;
-    }
-    return value;
-}
-
-static void sanitize_feed_url(char **field) {
-    NcErr error;
-    if (!field) {
-        return;
-    }
-    if (!*field) {
-        *field = nc_strdup("");
-        return;
-    }
-    nc_trim(*field);
-    if ((*field)[0] == 0 || strlen(*field) > 2048 || !nc_url_validate_feed(*field, &error)) {
-        free(*field);
-        *field = nc_strdup("");
-    }
 }
 
 static void lowercase_ascii(char *text) {
@@ -747,7 +688,7 @@ static void lowercase_ascii(char *text) {
     }
 }
 
-void nc_config_sanitize(NcConfig *config, int64_t now_unix, size_t *removed_profiles) {
+void nc_config_sanitize(NcConfig *config, size_t *removed_profiles) {
     NcProfile *kept;
     size_t kept_count = 0;
     size_t index;
@@ -767,25 +708,6 @@ void nc_config_sanitize(NcConfig *config, int64_t now_unix, size_t *removed_prof
     if (config->settings.max_queue_delay_ms < 0) config->settings.max_queue_delay_ms = 0;
     if (config->settings.max_queue_delay_ms > 60000) config->settings.max_queue_delay_ms = 60000;
     nc_config_sanitize_process_names(&config->settings.process_names);
-    if (!config->settings.update_feed_url) {
-        config->settings.update_feed_url = nc_strdup("");
-    }
-    sanitize_feed_url(&config->settings.update_feed_url);
-    config->settings.last_update_check_unix = clamp_unix(config->settings.last_update_check_unix, now_unix);
-    config->settings.last_update_attempt_unix = clamp_unix(config->settings.last_update_attempt_unix, now_unix);
-    if (!config->settings.last_attempted_version) {
-        config->settings.last_attempted_version = nc_strdup("");
-    } else {
-        char normalized[32];
-        if (nc_version_normalize(config->settings.last_attempted_version, normalized, sizeof(normalized))) {
-            char *copy = nc_strdup(normalized);
-            free(config->settings.last_attempted_version);
-            config->settings.last_attempted_version = copy;
-        } else {
-            free(config->settings.last_attempted_version);
-            config->settings.last_attempted_version = nc_strdup("");
-        }
-    }
     kept = config->profile_count ? (NcProfile *)calloc(config->profile_count, sizeof(NcProfile)) : NULL;
     if (!kept && config->profile_count > 0) {
         if (removed_profiles) {
