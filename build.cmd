@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-rem NetConditioner one-key build wrapper: build.ps1 (build + single-file exe + latest.json).
+rem NetConditioner one-key build wrapper: build.ps1 (build + single-file exe).
 rem Usage: build.cmd [build.ps1 arguments] [-Pause]
 rem Automation: no pause by default. Double-click: use build.cmd -Pause to keep the window open.
 

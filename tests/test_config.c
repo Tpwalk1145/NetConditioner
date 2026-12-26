@@ -15,9 +15,7 @@ static const char *DOTNET_CONFIG =
     "{\"id\":\"p2\",\"name\":\"  \",\"protocol\":\"Udp\"}],"
     "\"hotkey\":{\"modifiers\":3,\"key\":85},"
     "\"settings\":{\"maxRunMinutes\":9999,\"maxQueueDelayMs\":-5,"
-    "\"processNames\":[\"Chrome.EXE\",\"C:\\\\Tools\\\\MyApp.exe\",\"chrome.exe\"],"
-    "\"updateFeedUrl\":\"http://example.com/latest.json\",\"autoUpdate\":true,"
-    "\"lastUpdateCheckUnix\":99999999999999,\"lastAttemptedVersion\":\"1.2\"}}";
+    "\"processNames\":[\"Chrome.EXE\",\"C:\\\\Tools\\\\MyApp.exe\",\"chrome.exe\"]}}";
 
 static bool load_config_text(const char *text, NcConfig *config, size_t *removed) {
     NcErr error;
@@ -32,7 +30,7 @@ static bool load_config_text(const char *text, NcConfig *config, size_t *removed
         return false;
     }
     json_free(root);
-    nc_config_sanitize(config, 1700000000, removed);
+    nc_config_sanitize(config, removed);
     return true;
 }
 
@@ -62,9 +60,6 @@ void test_config_run(void) {
         CHECK_STR(config.settings.process_names.items[0], "chrome.exe");
         CHECK_STR(config.settings.process_names.items[1], "myapp.exe");
     }
-    CHECK_STR(config.settings.update_feed_url, "");
-    CHECK(config.settings.last_update_check_unix <= 1700000000);
-    CHECK_STR(config.settings.last_attempted_version, "1.2.0");
     nc_config_free(&config);
 
     CHECK(load_config_text("{\"settings\":null,\"hotkey\":null,\"profiles\":[{\"name\":null}]}",
@@ -75,7 +70,6 @@ void test_config_run(void) {
         CHECK_STR(config.profiles[0].name, "默认配置");
     }
     CHECK_INT(config.settings.max_queue_delay_ms, 2000);
-    CHECK(config.settings.auto_update);
     CHECK_INT(config.hotkey.modifiers, NC_DEFAULT_HOTKEY_MODIFIERS);
     CHECK_INT(config.hotkey.key, NC_DEFAULT_HOTKEY_KEY);
     nc_config_free(&config);
@@ -93,7 +87,6 @@ void test_config_run(void) {
         CHECK(strstr(str_cstr(&text), "\"delayMs\"") != NULL);
         CHECK(strstr(str_cstr(&text), "\"protocol\": \"All\"") != NULL);
         CHECK(strstr(str_cstr(&text), "\"maxQueueDelayMs\": 2000") != NULL);
-        CHECK(strstr(str_cstr(&text), "\"autoUpdate\": true") != NULL);
         CHECK(strstr(str_cstr(&text), "\"processNames\"") != NULL);
         {
             const char *active = strstr(str_cstr(&text), "\"activeProfileId\"");
@@ -145,7 +138,7 @@ void test_config_run(void) {
     }
     config.hotkey.modifiers = NC_MOD_NOREPEAT;
     config.hotkey.key = 300;
-    nc_config_sanitize(&config, 0, &removed);
+    nc_config_sanitize(&config, &removed);
     CHECK_INT(config.hotkey.modifiers, NC_DEFAULT_HOTKEY_MODIFIERS);
     CHECK_INT(config.hotkey.key, NC_DEFAULT_HOTKEY_KEY);
     nc_config_free(&config);

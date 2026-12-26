@@ -8,8 +8,6 @@
 #include "app/licenses.h"
 #include "app/selftest.h"
 #include "core/win.h"
-#include "update/checkupdate.h"
-#include "update/selfupdate.h"
 
 static bool has_flag(int argc, wchar_t **argv, const wchar_t *flag) {
     int index;
@@ -41,11 +39,6 @@ int WINAPI wWinMain([[maybe_unused]] HINSTANCE instance, [[maybe_unused]] HINSTA
         return 1;
     }
 
-    if (nc_selfupdate_is_helper_mode(argc, argv)) {
-        code = nc_selfupdate_run_helper(argc, argv);
-        LocalFree(argv);
-        return code;
-    }
     if (has_flag(argc, argv, L"--licenses")) {
         code = nc_licenses_run();
         LocalFree(argv);
@@ -53,11 +46,6 @@ int WINAPI wWinMain([[maybe_unused]] HINSTANCE instance, [[maybe_unused]] HINSTA
     }
     if (has_flag(argc, argv, L"--self-test")) {
         code = nc_selftest_run();
-        LocalFree(argv);
-        return code;
-    }
-    if (has_flag(argc, argv, L"--check-update")) {
-        code = nc_checkupdate_run();
         LocalFree(argv);
         return code;
     }

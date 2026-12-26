@@ -14,13 +14,10 @@
 
 #include "config/config.h"
 #include "core/fs.h"
-#include "core/hash.h"
 #include "core/str.h"
 #include "core/time.h"
-#include "core/version.h"
 #include "core/win.h"
 #include "engine/engine.h"
-#include "update/update.h"
 
 typedef struct {
     Str lines;
@@ -298,128 +295,6 @@ static void udp_echo_stop(NcUdpEchoServer *server) {
         CloseHandle(server->thread);
         server->thread = NULL;
     }
-}
-
-typedef struct {
-    SOCKET socket;
-    HANDLE thread;
-    volatile LONG stop;
-    char *manifest;
-    unsigned char *payload;
-    size_t payload_size;
-} NcMiniHttpServer;
-
-static unsigned __stdcall mini_http_thread(void *parameter) {
-    NcMiniHttpServer *server = (NcMiniHttpServer *)parameter;
-    while (InterlockedCompareExchange(&server->stop, 0, 0) == 0) {
-        SOCKET client = accept(server->socket, NULL, NULL);
-        char request[4096];
-        int used = 0;
-        if (client == INVALID_SOCKET) {
-            if (InterlockedCompareExchange(&server->stop, 0, 0) != 0) {
-                break;
-            }
-            Sleep(5);
-            continue;
-        }
-        while (used < (int)sizeof(request) - 1) {
-            int read = recv(client, request + used, (int)sizeof(request) - 1 - used, 0);
-            if (read <= 0) {
-                break;
-            }
-            used += read;
-            request[used] = 0;
-            if (strstr(request, "\r\n\r\n")) {
-                break;
-            }
-        }
-        request[used] = 0;
-        if (strncmp(request, "GET /latest.json", 16) == 0) {
-            char header[256];
-            int header_length = snprintf(header, sizeof(header),
-                                         "HTTP/1.1 200 OK\r\nContent-Length: %u\r\nConnection: close\r\n\r\n",
-                                         (unsigned)strlen(server->manifest));
-            send(client, header, header_length, 0);
-            send(client, server->manifest, (int)strlen(server->manifest), 0);
-        } else if (strncmp(request, "GET /payload.exe", 16) == 0) {
-            char header[256];
-            int header_length = snprintf(header, sizeof(header),
-                                         "HTTP/1.1 200 OK\r\nContent-Length: %u\r\nConnection: close\r\n\r\n",
-                                         (unsigned)server->payload_size);
-            send(client, header, header_length, 0);
-            if (server->payload_size > 0) {
-                send(client, (const char *)server->payload, (int)server->payload_size, 0);
-            }
-        } else {
-            const char *not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            send(client, not_found, (int)strlen(not_found), 0);
-        }
-        closesocket(client);
-    }
-    return 0;
-}
-
-static bool mini_http_start(NcMiniHttpServer *server, const char *manifest, const unsigned char *payload,
-                            size_t payload_size, uint16_t desired_port, uint16_t *port) {
-    SOCKADDR_STORAGE storage;
-    int length = 0;
-    if (!server || !ensure_winsock()) {
-        return false;
-    }
-    memset(server, 0, sizeof(*server));
-    server->socket = INVALID_SOCKET;
-    server->manifest = nc_strdup(manifest ? manifest : "");
-    if (payload_size > 0) {
-        server->payload = (unsigned char *)malloc(payload_size);
-        if (server->payload) {
-            memcpy(server->payload, payload, payload_size);
-            server->payload_size = payload_size;
-        }
-    }
-    if (!fill_sockaddr("127.0.0.1", desired_port, AF_INET, &storage, &length)) {
-        return false;
-    }
-    server->socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (server->socket == INVALID_SOCKET) {
-        return false;
-    }
-    {
-        BOOL reuse = TRUE;
-        setsockopt(server->socket, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
-    }
-    if (bind(server->socket, (const SOCKADDR *)&storage, length) != 0 ||
-        listen(server->socket, SOMAXCONN) != 0) {
-        closesocket(server->socket);
-        server->socket = INVALID_SOCKET;
-        return false;
-    }
-    {
-        SOCKADDR_STORAGE local;
-        int local_length = sizeof(local);
-        if (getsockname(server->socket, (SOCKADDR *)&local, &local_length) == 0) {
-            *port = ntohs(((SOCKADDR_IN *)&local)->sin_port);
-        }
-    }
-    server->thread = (HANDLE)_beginthreadex(NULL, 0, mini_http_thread, server, 0, NULL);
-    return server->thread != NULL;
-}
-
-static void mini_http_stop(NcMiniHttpServer *server) {
-    if (!server || server->socket == INVALID_SOCKET) {
-        return;
-    }
-    InterlockedExchange(&server->stop, 1);
-    closesocket(server->socket);
-    server->socket = INVALID_SOCKET;
-    if (server->thread) {
-        WaitForSingleObject(server->thread, 3000);
-        CloseHandle(server->thread);
-        server->thread = NULL;
-    }
-    free(server->manifest);
-    free(server->payload);
-    server->manifest = NULL;
-    server->payload = NULL;
 }
 
 static uint16_t find_free_tcp_port(int family, const char *address) {
@@ -787,120 +662,6 @@ static int loopback_child(uint16_t port) {
     Sleep(30000);
     echo_server_stop(&server);
     return 0;
-}
-
-static void selftest_update_e2e(NcTestLog *log) {
-    const unsigned char payload[] = "self-test-payload-bytes";
-    char sha[65];
-    char manifest[1200];
-    NcMiniHttpServer http;
-    uint16_t http_port = 0;
-    char feed[128];
-    NcVersion current = nc_version_current();
-    WStr temp;
-    wstr_init(&temp);
-    if (!nc_temp_dir_w(&temp)) {
-        wstr_set(&temp, L".");
-    }
-    nc_sha256_hex(payload, sizeof(payload) - 1, sha);
-    http_port = find_free_tcp_port(AF_INET, "127.0.0.1");
-    snprintf(manifest, sizeof(manifest),
-             "{\"schemaVersion\":2,\"version\":\"9.9.9\",\"publishedAt\":\"2026-01-01T00:00:00Z\","
-             "\"notes\":\"self-test\",\"pageUrl\":\"https://example.com/\","
-             "\"installer\":{\"url\":\"http://127.0.0.1:%u/payload.exe\",\"sha256\":\"%s\",\"size\":%u}}",
-             (unsigned)http_port, sha, (unsigned)(sizeof(payload) - 1));
-    if (mini_http_start(&http, manifest, payload, sizeof(payload) - 1, http_port, &http_port)) {
-        NcUpdateCheckResult check;
-        snprintf(feed, sizeof(feed), "http://127.0.0.1:%u/latest.json", (unsigned)http_port);
-        check = nc_update_check(feed, &current);
-        if (check.kind == NC_UPDATE_CHECK_AVAILABLE &&
-            check.manifest.version && strcmp(check.manifest.version, "9.9.9") == 0) {
-            WStr destination;
-            WStr bad_destination;
-            wchar_t name[128];
-            char id[33];
-            wchar_t wide_id[64];
-            NcErr error;
-            log_pass(log, "云更新：本地回环清单解析与版本判断正确");
-            wstr_init(&destination);
-            wstr_init(&bad_destination);
-            nc_new_id(id);
-            nc_write_utf8(wide_id, sizeof(wide_id) / sizeof(wide_id[0]), id);
-            swprintf(name, sizeof(name) / sizeof(name[0]), L"nc-selftest-%ls.exe", wide_id);
-            nc_path_join_w(&destination, wstr_cstr(&temp), name);
-            if (nc_update_download(&check.manifest, wstr_cstr(&destination), &error)) {
-                log_pass(log, "云更新：更新包下载 + SHA256 校验通过");
-            } else {
-                char text[1400];
-                snprintf(text, sizeof(text), "云更新：更新包下载或 SHA256 校验失败：%s", error.msg);
-                log_fail(log, text);
-            }
-            nc_remove_file(wstr_cstr(&destination));
-            {
-                NcUpdateManifest bad_manifest = check.manifest;
-                bool rejected;
-                bad_manifest.installer.sha256 =
-                    nc_strdup("0000000000000000000000000000000000000000000000000000000000000000");
-                nc_path_join_w(&bad_destination, wstr_cstr(&temp), L"nc-selftest-bad.exe");
-                rejected = bad_manifest.installer.sha256 &&
-                           !nc_update_download(&bad_manifest, wstr_cstr(&bad_destination), &error);
-                nc_remove_file(wstr_cstr(&bad_destination));
-                free(bad_manifest.installer.sha256);
-                if (rejected) {
-                    log_pass(log, "云更新：SHA256 不匹配时拒绝更新包");
-                } else {
-                    log_fail(log, "云更新：SHA256 不匹配未被拒绝。");
-                }
-            }
-            wstr_free(&bad_destination);
-            wstr_free(&destination);
-        } else {
-            log_fail(log, "云更新：本地回环检查异常（版本或结果不符）。");
-        }
-        nc_update_check_result_free(&check);
-        mini_http_stop(&http);
-    } else {
-        log_skip(log, "云更新：本地回环测试服务无法启动。");
-    }
-    {
-        WStr dummy;
-        NcErr error;
-        wstr_init(&dummy);
-        nc_path_join_w(&dummy, wstr_cstr(&temp), L"nc-selftest-dry-run.exe");
-        if (nc_write_file(wstr_cstr(&dummy), "x", 1, &error)) {
-            SetEnvironmentVariableA("NC_UPDATE_DRY_RUN", "1");
-            if (nc_update_apply_self_update(wstr_cstr(&dummy))) {
-                WStr directory;
-                WStr log_file;
-                char *log_text = NULL;
-                wstr_init(&directory);
-                wstr_init(&log_file);
-                if (nc_update_directory_w(&directory) &&
-                    nc_path_join_w(&log_file, wstr_cstr(&directory), L"update.log")) {
-                    void *data = NULL;
-                    size_t size = 0;
-                    NcErr read_error;
-                    if (nc_read_file(wstr_cstr(&log_file), 1024 * 1024, &data, &size, &read_error)) {
-                        log_text = (char *)data;
-                    }
-                }
-                if (log_text && strstr(log_text, "DRY RUN 更新包")) {
-                    log_pass(log, "云更新：自更新 dry-run 命令生成正确");
-                } else {
-                    log_fail(log, "云更新：自更新 dry-run 命令生成失败。");
-                }
-                free(log_text);
-                wstr_free(&log_file);
-                wstr_free(&directory);
-            } else {
-                log_fail(log, "云更新：自更新 dry-run 命令生成失败。");
-            }
-            SetEnvironmentVariableA("NC_UPDATE_DRY_RUN", NULL);
-            nc_remove_file(wstr_cstr(&dummy));
-        }
-        wstr_free(&dummy);
-    }
-    wstr_free(&temp);
 }
 
 static void selftest_production_loopback_exclusion(NcTestLog *log, uint64_t baseline) {
@@ -1461,7 +1222,6 @@ int nc_selftest_run(void) {
         return result;
     }
     current_exe_stem(self_name, sizeof(self_name));
-    selftest_update_e2e(&log);
     port = find_free_tcp_port(AF_INET, "127.0.0.1");
     {
         char text[128];

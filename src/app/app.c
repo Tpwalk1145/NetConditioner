@@ -15,7 +15,6 @@
 #include "config/store.h"
 #include "core/hotkey.h"
 #include "core/str.h"
-#include "core/time.h"
 #include "core/win.h"
 #include "ui/ids.h"
 #include "ui/main_window.h"
@@ -24,11 +23,8 @@
 #include "ui/settings.h"
 #include "ui/tray.h"
 #include "ui/ui_host.h"
-#include "update/service.h"
 
 #define NC_TIMER_STATS 1
-#define NC_TIMER_STARTUP_UPDATE 2
-#define NC_TIMER_PERIODIC_UPDATE 3
 #define NC_HOTKEY_ID 0x4E43
 
 typedef enum {
@@ -44,7 +40,6 @@ typedef struct NcApp {
     NcStore store;
     char *load_warning;
     NcEngineRunner *runner;
-    NcUpdateService *updater;
     NcWidgets widgets;
     NcFonts fonts;
     NcMainWindow main;
@@ -396,7 +391,6 @@ static void runner_on_stop(void *userdata, bool silent) {
     if (!silent) {
         show_balloon(app, "已恢复网络", "弱网模拟已停止", NIIF_INFO);
     }
-    nc_update_service_maybe_tick(app->updater, &app->config.settings);
 }
 
 static void runner_on_fault(void *userdata, const char *message) {
@@ -405,26 +399,6 @@ static void runner_on_fault(void *userdata, const char *message) {
     update_stats(app);
     show_balloon(app, "弱网模拟已停止", "引擎错误，网络已恢复", NIIF_ERROR);
     show_message(app, message ? message : "弱网模拟已停止", "弱网模拟已停止", MB_OK | MB_ICONERROR);
-}
-
-/* Update service host callbacks. */
-static bool update_host_is_idle(void *userdata) {
-    NcApp *app = (NcApp *)userdata;
-    return app && !nc_engine_runner_is_running(app->runner) &&
-           !nc_engine_runner_is_busy(app->runner) && !app->modal_active;
-}
-
-static void update_host_save_config(void *userdata) {
-    save_config((NcApp *)userdata);
-}
-
-static void update_host_stop_engine(void *userdata) {
-    NcApp *app = (NcApp *)userdata;
-    nc_engine_runner_stop_sync(app->runner);
-}
-
-static void update_host_exit(void *userdata) {
-    exit_app((NcApp *)userdata);
 }
 
 static void delete_profile_by_id(NcApp *app, const char *id) {
@@ -518,7 +492,6 @@ static void execute_create_profile(NcApp *app) {
             update_ui(app);
         }
     }
-    nc_update_service_try_install(app->updater, &app->config.settings);
 }
 
 static void execute_edit_profile(NcApp *app) {
@@ -578,7 +551,6 @@ static void execute_edit_profile(NcApp *app) {
         update_ui(app);
     }
     nc_config_free_profile(&current);
-    nc_update_service_try_install(app->updater, &app->config.settings);
 }
 
 static void execute_select_processes(NcApp *app) {
@@ -607,7 +579,6 @@ static void execute_select_processes(NcApp *app) {
         nc_string_list_free(&names);
     }
     update_ui(app);
-    nc_update_service_try_install(app->updater, &app->config.settings);
 }
 
 static void execute_change_settings(NcApp *app) {
@@ -634,7 +605,6 @@ static void execute_change_settings(NcApp *app) {
             register_hotkey(app, app->config.hotkey.modifiers, app->config.hotkey.key);
         }
         update_ui(app);
-        nc_update_service_try_install(app->updater, &app->config.settings);
         return;
     }
     register_hotkey(app, outcome.modifiers, outcome.key);
@@ -649,34 +619,18 @@ static void execute_change_settings(NcApp *app) {
                                         : "原快捷键也无法重新注册，请尽快重新设置。");
         show_message(app, str_cstr(&message), "快捷键", MB_OK | MB_ICONWARNING);
         str_free(&message);
-        free(outcome.update_feed_url);
         update_ui(app);
         return;
     }
-    {
-        bool update_changed =
-            outcome.auto_update != app->config.settings.auto_update ||
-            !nc_ieq_ascii(outcome.update_feed_url ? outcome.update_feed_url : "",
-                          app->config.settings.update_feed_url ? app->config.settings.update_feed_url : "");
-        app->config.hotkey.modifiers = outcome.modifiers;
-        app->config.hotkey.key = outcome.key;
-        app->config.settings.max_run_minutes = outcome.max_run_minutes;
-        app->config.settings.max_queue_delay_ms = outcome.max_queue_delay_ms;
-        app->config.settings.auto_update = outcome.auto_update;
-        free(app->config.settings.update_feed_url);
-        app->config.settings.update_feed_url = nc_strdup(outcome.update_feed_url ? outcome.update_feed_url : "");
-        free(outcome.update_feed_url);
-        if (nc_engine_runner_is_running(app->runner)) {
-            nc_engine_runner_reschedule_auto_stop(app->runner, app->config.settings.max_run_minutes);
-        }
-        save_config(app);
-        update_ui(app);
-        if (update_changed) {
-            nc_update_service_on_settings_changed(app->updater, &app->config.settings);
-        } else {
-            nc_update_service_maybe_tick(app->updater, &app->config.settings);
-        }
+    app->config.hotkey.modifiers = outcome.modifiers;
+    app->config.hotkey.key = outcome.key;
+    app->config.settings.max_run_minutes = outcome.max_run_minutes;
+    app->config.settings.max_queue_delay_ms = outcome.max_queue_delay_ms;
+    if (nc_engine_runner_is_running(app->runner)) {
+        nc_engine_runner_reschedule_auto_stop(app->runner, app->config.settings.max_run_minutes);
     }
+    save_config(app);
+    update_ui(app);
 }
 
 static void execute_main_action(NcApp *app, NcMainAction action) {
@@ -724,8 +678,6 @@ static void exit_app(NcApp *app) {
     app->exit_requested = true;
     if (app->main_ready) {
         nc_kill_timer(app->main.hwnd, NC_TIMER_STATS);
-        nc_kill_timer(app->main.hwnd, NC_TIMER_STARTUP_UPDATE);
-        nc_kill_timer(app->main.hwnd, NC_TIMER_PERIODIC_UPDATE);
     }
     nc_engine_runner_stop_sync(app->runner);
     if (app->main_ready) {
@@ -850,11 +802,6 @@ static bool on_main_message(NcApp *app, HWND hwnd, UINT message, WPARAM wparam, 
     case WM_TIMER:
         if (wparam == NC_TIMER_STATS) {
             update_stats(app);
-        } else if (wparam == NC_TIMER_STARTUP_UPDATE) {
-            nc_kill_timer(hwnd, NC_TIMER_STARTUP_UPDATE);
-            nc_update_service_maybe_tick(app->updater, &app->config.settings);
-        } else if (wparam == NC_TIMER_PERIODIC_UPDATE) {
-            nc_update_service_maybe_tick(app->updater, &app->config.settings);
         }
         *result = 0;
         return true;
@@ -866,7 +813,6 @@ static bool on_main_message(NcApp *app, HWND hwnd, UINT message, WPARAM wparam, 
         return true;
     case NC_WM_APP_EVENTS:
         nc_engine_runner_drain(app->runner, app->config.settings.max_run_minutes);
-        nc_update_service_drain(app->updater, &app->config.settings);
         *result = 0;
         return true;
     case NC_WM_APP_TRAY:
@@ -893,9 +839,6 @@ static bool on_main_message(NcApp *app, HWND hwnd, UINT message, WPARAM wparam, 
         return true;
     case WM_DESTROY:
         nc_kill_timer(hwnd, NC_TIMER_STATS);
-        nc_kill_timer(hwnd, NC_TIMER_STARTUP_UPDATE);
-        nc_kill_timer(hwnd, NC_TIMER_PERIODIC_UPDATE);
-        nc_update_service_detach_window(app->updater);
         if (app->tray_ready) {
             nc_tray_destroy(&app->tray);
             app->tray_ready = false;
@@ -970,7 +913,6 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
 static bool app_build(NcApp *app) {
     HWND hwnd;
     NcEngineRunnerCallbacks runner_cb;
-    NcUpdateHost update_host;
     if (!nc_register_class(L"NCMain", main_proc)) {
         return false;
     }
@@ -998,20 +940,8 @@ static bool app_build(NcApp *app) {
     if (!app->runner) {
         return false;
     }
-    memset(&update_host, 0, sizeof(update_host));
-    update_host.userdata = app;
-    update_host.is_idle = update_host_is_idle;
-    update_host.save_config = update_host_save_config;
-    update_host.stop_engine_sync = update_host_stop_engine;
-    update_host.exit_for_update = update_host_exit;
-    app->updater = nc_update_service_new(hwnd, NC_WM_APP_EVENTS, &update_host);
-    if (!app->updater) {
-        return false;
-    }
     register_hotkey(app, app->config.hotkey.modifiers, app->config.hotkey.key);
     nc_set_timer(hwnd, NC_TIMER_STATS, 500);
-    nc_set_timer(hwnd, NC_TIMER_STARTUP_UPDATE, 5000);
-    nc_set_timer(hwnd, NC_TIMER_PERIODIC_UPDATE, 6 * 60 * 60 * 1000);
     bind_profiles(app);
     update_ui(app);
     update_stats(app);
@@ -1040,7 +970,6 @@ static void app_free(NcApp *app) {
     if (app->tray_ready) {
         nc_tray_destroy(&app->tray);
     }
-    nc_update_service_free(app->updater);
     nc_engine_runner_free(app->runner);
     nc_fonts_destroy(&app->fonts);
     nc_widgets_free(&app->widgets);
@@ -1071,7 +1000,7 @@ int nc_app_run(void) {
     } else {
         size_t removed = 0;
         nc_config_fresh(&app->config);
-        nc_config_sanitize(&app->config, nc_now_unix(), &removed);
+        nc_config_sanitize(&app->config, &removed);
     }
     app->white_brush = nc_create_white_brush();
     if (!app_build(app)) {
